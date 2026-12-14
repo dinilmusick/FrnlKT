@@ -1,14 +1,15 @@
 package com.dinilmusick.ultrstarmada.frnl
 
-data class FrnlError(
-    val code: String,
-    val message: String
-)
+import com.dinilmusick.ultrstarmada.gut.GutError
+import com.dinilmusick.ultrstarmada.gut.GutResult
+import com.dinilmusick.ultrstarmada.gut.GutStrings
+import com.dinilmusick.ultrstarmada.krnl.ServiceLifecycle
+import com.dinilmusick.ultrstarmada.krnl.ServiceState
+import com.dinilmusick.ultrstarmada.krnl.TelemetryController
+import com.dinilmusick.ultrstarmada.krnl.TelemetryLevel
 
-sealed class FrnlResult<out T> {
-    data class Ok<T>(val value: T) : FrnlResult<T>()
-    data class Err(val error: FrnlError) : FrnlResult<Nothing>()
-}
+typealias FrnlError = GutError
+typealias FrnlResult<T> = GutResult<T>
 
 enum class EnvelopePhase {
     ATTACK,
@@ -21,13 +22,13 @@ data class EnvelopeSpec(
     val sustainMs: Long = 240L,
     val releaseMs: Long = 160L
 ) {
-    fun validate(): FrnlResult<EnvelopeSpec> {
+    fun validate(): GutResult<EnvelopeSpec> {
         if (attackMs < 0L || sustainMs < 0L || releaseMs < 0L) {
-            return FrnlResult.Err(
-                FrnlError("INVALID_ENVELOPE", "Envelope durations must be non-negative")
+            return GutResult.Err(
+                GutError("INVALID_ENVELOPE", "Envelope durations must be non-negative")
             )
         }
-        return FrnlResult.Ok(this)
+        return GutResult.Ok(this)
     }
 
     fun totalDurationMs(): Long = attackMs + sustainMs + releaseMs
@@ -75,24 +76,54 @@ data class FrnlScope(
     val envelope: EnvelopeSpec = EnvelopeSpec()
 )
 
-class FrnlRuntime {
+class FrnlRuntime(
+    private val telemetry: TelemetryController? = null
+) {
     private val scopes = linkedMapOf<String, FrnlScope>()
+    val lifecycle: ServiceLifecycle = ServiceLifecycle(telemetry)
 
-    fun openScope(scope: FrnlScope): FrnlResult<FrnlScope> {
-        if (scope.id.isBlank()) {
-            return FrnlResult.Err(FrnlError("INVALID_SCOPE_ID", "Scope ID must not be blank"))
+    fun start(): GutResult<ServiceState> {
+        if (lifecycle.state == ServiceState.UNINITIALIZED) {
+            val initRes = lifecycle.initialize()
+            if (initRes is GutResult.Err) return initRes
+            val readyRes = lifecycle.markReady()
+            if (readyRes is GutResult.Err) return readyRes
+        }
+        return lifecycle.start()
+    }
+
+    fun stop(): GutResult<ServiceState> = lifecycle.stop()
+
+    fun openScope(scope: FrnlScope): GutResult<FrnlScope> {
+        if (GutStrings.isBlankOrEmpty(scope.id)) {
+            return GutResult.Err(GutError("INVALID_SCOPE_ID", "Scope ID must not be blank"))
         }
         val envValidation = scope.envelope.validate()
-        if (envValidation is FrnlResult.Err) {
+        if (envValidation is GutResult.Err) {
             return envValidation
         }
         scopes[scope.id] = scope
-        return FrnlResult.Ok(scope)
+        telemetry?.record(
+            event = "frnl.scope.opened",
+            level = TelemetryLevel.STANDARD,
+            attributes = mapOf("scopeId" to scope.id)
+        )
+        return GutResult.Ok(scope)
     }
 
     fun getScope(id: String): FrnlScope? = scopes[id]
 
-    fun closeScope(id: String): Boolean = scopes.remove(id) != null
+    fun closeScope(id: String): Boolean {
+        val removed = scopes.remove(id) != null
+        if (removed) {
+            telemetry?.record(
+                event = "frnl.scope.closed",
+                level = TelemetryLevel.STANDARD,
+                attributes = mapOf("scopeId" to id)
+            )
+        }
+        return removed
+    }
 
     fun listScopes(): List<FrnlScope> = scopes.values.toList()
 }
