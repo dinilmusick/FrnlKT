@@ -105,7 +105,7 @@ class FrnlRuntime(
         scopes[scope.id] = scope
         telemetry?.record(
             event = "frnl.scope.opened",
-            level = TelemetryLevel.STANDARD,
+            requiredLevel = TelemetryLevel.STANDARD,
             attributes = mapOf("scopeId" to scope.id)
         )
         return GutResult.Ok(scope)
@@ -118,7 +118,7 @@ class FrnlRuntime(
         if (removed) {
             telemetry?.record(
                 event = "frnl.scope.closed",
-                level = TelemetryLevel.STANDARD,
+                requiredLevel = TelemetryLevel.STANDARD,
                 attributes = mapOf("scopeId" to id)
             )
         }
